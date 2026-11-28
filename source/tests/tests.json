@@ -1,0 +1,114 @@
+[
+  {
+    "name": "Route planning and optimization end-to-end",
+    "sanity": true,
+    "viewport": "desktop",
+    "covers": [
+      "create and edit delivery locations",
+      "multi-stop route selection",
+      "Euclidean distance estimate",
+      "route cost and duration",
+      "nearest neighbor and 2-opt optimization",
+      "Dijkstra shortest-path sequence",
+      "route validation and comparison"
+    ],
+    "description": "Creates five deterministic delivery points, calculates a route, runs both optimization algorithms, and verifies every chosen destination appears once.",
+    "steps": [
+      "Open Delivery Locations and add five destinations with distinct names and finite X/Y coordinates",
+      "Open Route Planner and select those five destinations",
+      "Run Google Maps route calculation with the saved warehouse as the required origin and the five selected customer addresses as destinations; verify a complete road distance, duration and estimated cost or a clear API configuration error.",
+      "Open Route Optimization and run Nearest Neighbor + 2-opt; inspect original and optimized sequences and objective values",
+      "Switch to Dijkstra shortest-path routing, run again, and inspect the reported algorithm and route"
+    ],
+    "expected": "The request includes a non-empty origin, customer destinations and validated cost assumptions. On a configured Google Maps project it returns a warehouse-first road route; otherwise the UI displays the specific provider/configuration error without a 400 caused by a missing origin."
+  },
+  {
+    "name": "Calculus laboratory derivative and gradient verification",
+    "viewport": "desktop",
+    "covers": [
+      "multivariable function evaluation",
+      "analytical partial derivatives",
+      "central finite-difference verification",
+      "spatial gradient magnitude",
+      "normalized directional derivative",
+      "interactive surface and contour plot"
+    ],
+    "description": "Checks the quadratic cost model at a fixed point and compares its analytical partial derivatives to central finite differences.",
+    "steps": [
+      "Open Calculus Laboratory and select Delivery cost density",
+      "Set a=1.2, b=0.8, c=2, d=0.35 and point x=2, y=1.5, t=3",
+      "Verify F=13.65, partial x=5.325, partial y=3.1 and partial t=2 to displayed precision",
+      "Confirm numerical finite differences closely match analytical derivatives",
+      "Set direction vector to (1,1) and inspect its normalized directional derivative; adjust surface rotation"
+    ],
+    "expected": "The cost model returns F=13.65 and derivatives (5.325, 3.1, 2) within rounding. Numerical differences closely agree; the directional derivative uses the normalized (1,1) vector."
+  },
+  {
+    "name": "Double integral exact verification and domain validation",
+    "viewport": "desktop",
+    "covers": [
+      "double integral midpoint rule",
+      "double integral trapezoidal rule",
+      "two-dimensional Simpson rule",
+      "rectangular and triangular regions",
+      "exact integral verification",
+      "numerical convergence estimate",
+      "invalid bounds guardrail"
+    ],
+    "description": "Verifies the exact integral of x+y over the 2-by-3 rectangle and checks that edited bounds update the numerical result.",
+    "steps": [
+      "Open Double Integrals and select Verification: f(x,y)=x+y. Confirm the calculator loads without a blank screen.",
+      "Set x bounds 0 to 2 and y bounds 0 to 3; choose the 2D Simpson method",
+      "Confirm the analytical and numerical results equal 15 to displayed precision",
+      "Switch to midpoint and trapezoidal methods and compare the results",
+      "Change one upper bound and verify the result and surface respond; try a reversed bound and inspect validation"
+    ],
+    "expected": "The calculator renders its controls, result and surface. For the rectangle [0,2]×[0,3], the exact integral is 15 and numerical Simpson result agrees to displayed precision; invalid bounds show validation rather than crashing."
+  },
+  {
+    "name": "Triple integral exact verification and numerical accuracy",
+    "viewport": "desktop",
+    "covers": [
+      "3D midpoint integration",
+      "3D composite trapezoidal integration",
+      "space-time traffic exposure",
+      "spatial demand density",
+      "exact triple integral",
+      "absolute and relative errors",
+      "evaluation point count",
+      "3D bounding box and slice visualization"
+    ],
+    "description": "Verifies the integral of x+y+z over [0,2]×[0,3]×[0,4]. The correct analytical result is 108; the 72 stated in the original prompt is an arithmetic error.",
+    "steps": [
+      "Open Triple Integrals and select Exact verification · x+y+z",
+      "Set x bounds 0 to 2, y bounds 0 to 3, z bounds 0 to 4",
+      "Confirm numerical and exact results equal 108; inspect absolute error, relative error and evaluation count",
+      "Switch between midpoint and trapezoidal methods and adjust resolution",
+      "Switch to traffic and demand models; inspect the time versus spatial interpretation and adjust the selected slice"
+    ],
+    "expected": "Both methods return 108 within floating-point precision. The UI explains that 72 is not the correct integral: volume is 24 and the average integrand value is 4.5, giving 108. Exact result, absolute and relative errors, and evaluation count are displayed."
+  },
+  {
+    "name": "Responsive report export, persistence and validation",
+    "viewport": "mobile",
+    "covers": [
+      "mobile navigation and responsive layouts",
+      "browser-local location persistence",
+      "saved route settings and selected stops",
+      "mathematical calculation snapshots",
+      "printable PDF report",
+      "CSV export",
+      "empty route selection",
+      "invalid numerical input"
+    ],
+    "description": "Exercises saved workspace data and the integrated report on a mobile viewport, including negative and empty states.",
+    "steps": [
+      "Open Route Planner with no selected stops and run Calculate; verify a clear empty-selection message appears",
+      "Open Settings, change route assumptions, and return to Dashboard",
+      "Open Delivery Locations, add a uniquely named location with valid X/Y values, then refresh and verify it remains",
+      "Run at least one double and one triple integral so their snapshots are saved",
+      "Open Reports and verify location, route, and mathematical archive summaries; activate Print / Save PDF report and use the browser print dialog to save as PDF"
+    ],
+    "expected": "Locations, theme and route assumptions persist in browser storage after refresh. Empty route selection is handled without a fabricated result. Reports show available calculation snapshots and open a printable technical report; PDF saving is completed through the browser print dialog."
+  }
+]

@@ -23,6 +23,31 @@
     "expected": "The request includes a non-empty origin, customer destinations and validated cost assumptions. On a configured Google Maps project it returns a warehouse-first road route; otherwise the UI displays the specific provider/configuration error without a 400 caused by a missing origin."
   },
   {
+    "name": "Vehicle fuel costs and route-leg breakdown",
+    "viewport": "desktop",
+    "covers": [
+      "vehicle-specific consumption",
+      "separate petrol and diesel prices",
+      "fuel and operating-cost formulas",
+      "per-leg road distance, time, fuel and cost",
+      "return-to-warehouse inclusion",
+      "vehicle comparison and capacity warning",
+      "input validation and local persistence"
+    ],
+    "description": "Calculates a multi-stop Google road route and verifies the vehicle cost model from its returned road legs.",
+    "steps": [
+      "Open Route Planner, select a car and Petrol, enter PKR 265/L and 8 L/100 km, then calculate a route with at least five stops",
+      "Verify total fuel litres equal summed road-leg distance × 8 / 100 and fuel cost equals fuel litres × PKR 265; confirm each leg has distance, estimated time, fuel and fuel cost",
+      "Verify the sum of displayed leg distances and fuel costs matches their respective route totals within display rounding",
+      "Verify the displayed average cost per delivery equals total trip cost divided by the five planned deliveries",
+      "Change the petrol price and vehicle consumption and confirm the summary, each leg, comparison, and cost per delivery update without recalculating the road route",
+      "Select a diesel truck, enter a distinct diesel price, and confirm its configured consumption and diesel price are used; compare all vehicle profiles on the same road route",
+      "Enable and disable return-to-warehouse and confirm the final leg is included or removed; configure capacity below the selected package weight and verify a warning",
+      "Enter zero or negative fuel price/consumption and confirm route calculation is rejected; refresh and verify valid vehicle and cost settings persist"
+    ],
+    "expected": "Fuel calculations use the selected vehicle's editable L/100 km assumption and the manually entered price for its selected fuel. Operating totals equal fuel, maintenance, driver time, enabled optional charges, and fixed trip cost without duplicate handling charges. Every Google road leg participates in route totals."
+  },
+  {
     "name": "Calculus laboratory derivative and gradient verification",
     "viewport": "desktop",
     "covers": [

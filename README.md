@@ -20,6 +20,8 @@ SmartRoute 3D is a university project that applies multivariable calculus and nu
 - Manage warehouse and delivery locations, including coordinates, customer, demand, priority, package weight, and time window.
 - Select delivery stops and calculate a road route from the saved warehouse with Google Maps, including distance, duration, cost estimate, route geometry, and stop markers.
 - Compare the original and optimized Google route order.
+- Configure one of four editable vehicle profiles, separate manually entered petrol/diesel prices, fuel consumption, capacity, and operating costs. Vehicle assumptions persist in browser `localStorage`.
+- Review trip fuel, maintenance, driver, and optional expense totals, per-leg road distance/time/fuel/cost, average cost per delivery, and same-route vehicle comparisons.
 - Save locations, route selections, settings, and calculation snapshots in browser `localStorage`.
 
 ### Route optimization
@@ -28,6 +30,7 @@ SmartRoute 3D is a university project that applies multivariable calculus and nu
 - **Dijkstra shortest-path sequence:** repeatedly choose the next delivery using shortest-path objective cost in a complete graph.
 - Compare route distance, weighted objective, estimated cost, and optimization progress.
 - Configure objective weights, fuel rate, traffic assumptions, iteration limit, and whether to return to the warehouse.
+- Select shortest-distance, fastest-time, lowest-estimated-cost, or balanced scoring for the original and Google waypoint-optimized road-route candidates. These candidate comparisons do not guarantee a globally optimal route.
 
 The route objective is:
 

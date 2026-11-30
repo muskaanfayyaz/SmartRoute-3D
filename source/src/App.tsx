@@ -2,7 +2,6 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   AlertCircle,
-  ArrowRight,
   Bell,
   Box,
   Calculator,
@@ -54,6 +53,7 @@ type GoogleRouteSummary = {
   costPKR: number;
   encodedPolyline: string;
   markers: RouteMarker[];
+  legs: RouteLeg[];
 };
 type GoogleRouteResponse = {
   provider: string;
@@ -62,8 +62,30 @@ type GoogleRouteResponse = {
   original: GoogleRouteSummary;
   optimized: GoogleRouteSummary;
 };
-type Result = { order: string[]; distance: number; duration: number; cost: number; method: string; provider?: string; polyline?: string; markers?: RouteMarker[]; originAddress?: string; destinationAddress?: string; };
+type Result = { order: string[]; distance: number; duration: number; cost: number; method: string; provider?: string; polyline?: string; markers?: RouteMarker[]; originAddress?: string; destinationAddress?: string; legs?: RouteLeg[]; };
 type OptimizationResult = { algorithm: string; originalOrder: string[]; optimizedOrder: string[]; beforeDistance: number; afterDistance: number; beforeObjective: number; afterObjective: number; beforeCost: number; afterCost: number; improvement: number; iterations: number; history: { iteration: number; objective: number }[]; dijkstraPaths?: string[][]; edgeCount: number; beforeDuration?: number; afterDuration?: number; googleRoute?: Result; };
+type FuelType = 'Petrol' | 'Diesel';
+type VehicleId = 'motorcycle' | 'car' | 'small-truck' | 'large-truck';
+type VehicleProfile = { id: VehicleId; category: string; fuelType: FuelType; consumption: string; name: string; registration: string; capacityKg: string; maintenancePerKm: string };
+type VehicleSettings = {
+  selectedVehicle: VehicleId;
+  vehicles: VehicleProfile[];
+  fuelPrices: Record<FuelType, string>;
+  driverHourlyCost: string;
+  tollCharges: string;
+  loadingCharges: string;
+  parkingCharges: string;
+  otherExpenses: string;
+  fixedTripCost: string;
+  serviceMinutesPerDelivery: string;
+  includeTolls: boolean;
+  includeLoading: boolean;
+  includeParking: boolean;
+  includeOther: boolean;
+  includeFixed: boolean;
+};
+type RouteLeg = { fromId: string; toId: string; fromName: string; toName: string; distanceKm: number; durationMinutes: number; serviceMinutes?: number; fuelLitres?: number; fuelCostPKR?: number };
+type GoogleRouteCandidate = { order: string[]; distanceKm: number; durationMinutes: number; costPKR: number; encodedPolyline: string; markers: RouteMarker[]; legs: RouteLeg[] };
 
 const nav: { label: Page; icon: typeof LayoutDashboard; group: string }[] = [
   { label: 'Dashboard', icon: LayoutDashboard, group: 'OPERATIONS' },
@@ -98,6 +120,139 @@ const fmt = (n: number) =>
     currency: 'PKR',
     maximumFractionDigits: 0,
   }).format(n);
+const fmtPKR = (n: number) =>
+  new Intl.NumberFormat('en-PK', {
+    style: 'currency',
+    currency: 'PKR',
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  }).format(n);
+const defaultVehicleProfiles: VehicleProfile[] = [
+  { id: 'motorcycle', category: 'Motorcycle / Bike', fuelType: 'Petrol', consumption: '2.5', name: '', registration: '', capacityKg: '', maintenancePerKm: '0' },
+  { id: 'car', category: 'Car', fuelType: 'Petrol', consumption: '8', name: '', registration: '', capacityKg: '', maintenancePerKm: '0' },
+  { id: 'small-truck', category: 'Small Delivery Truck', fuelType: 'Diesel', consumption: '12', name: '', registration: '', capacityKg: '', maintenancePerKm: '0' },
+  { id: 'large-truck', category: 'Large Delivery Truck', fuelType: 'Diesel', consumption: '20', name: '', registration: '', capacityKg: '', maintenancePerKm: '0' },
+];
+const defaultVehicleSettings: VehicleSettings = {
+  selectedVehicle: 'car',
+  vehicles: defaultVehicleProfiles,
+  fuelPrices: { Petrol: '', Diesel: '' },
+  driverHourlyCost: '0',
+  tollCharges: '0',
+  loadingCharges: '0',
+  parkingCharges: '0',
+  otherExpenses: '0',
+  fixedTripCost: '0',
+  serviceMinutesPerDelivery: '5',
+  includeTolls: false,
+  includeLoading: false,
+  includeParking: false,
+  includeOther: false,
+  includeFixed: false,
+};
+function normalizeVehicleSettings(value: unknown): VehicleSettings {
+  if (!value || typeof value !== 'object') return defaultVehicleSettings;
+  const saved = value as Partial<VehicleSettings>;
+  const savedVehicles = Array.isArray(saved.vehicles) ? saved.vehicles : [];
+  const text = (input: unknown, fallback: string) => typeof input === 'string' || typeof input === 'number' ? String(input) : fallback;
+  const vehicles = defaultVehicleProfiles.map(defaultProfile => {
+    const stored = savedVehicles.find(profile => profile?.id === defaultProfile.id);
+    if (!stored) return defaultProfile;
+    const fuelType: FuelType = stored.fuelType === 'Diesel' ? 'Diesel' : 'Petrol';
+    return {
+      ...defaultProfile,
+      fuelType,
+      consumption: text(stored.consumption, defaultProfile.consumption),
+      name: text(stored.name, ''),
+      registration: text(stored.registration, ''),
+      capacityKg: text(stored.capacityKg, ''),
+      maintenancePerKm: text(stored.maintenancePerKm, '0'),
+    };
+  });
+  const prices = saved.fuelPrices && typeof saved.fuelPrices === 'object' ? saved.fuelPrices as Partial<Record<FuelType, string>> : {};
+  return {
+    ...defaultVehicleSettings,
+    ...saved,
+    selectedVehicle: vehicles.some(profile => profile.id === saved.selectedVehicle) ? saved.selectedVehicle! : defaultVehicleSettings.selectedVehicle,
+    vehicles,
+    fuelPrices: { Petrol: text(prices.Petrol, ''), Diesel: text(prices.Diesel, '') },
+    driverHourlyCost: text(saved.driverHourlyCost, '0'),
+    tollCharges: text(saved.tollCharges, '0'),
+    loadingCharges: text(saved.loadingCharges, '0'),
+    parkingCharges: text(saved.parkingCharges, '0'),
+    otherExpenses: text(saved.otherExpenses, '0'),
+    fixedTripCost: text(saved.fixedTripCost, '0'),
+    serviceMinutesPerDelivery: text(saved.serviceMinutesPerDelivery, '5'),
+  };
+}
+function calculateRouteCosts(route: Pick<Result, 'distance' | 'duration' | 'legs'>, vehicle: VehicleProfile, settings: VehicleSettings, deliveries: number) {
+  const legs = route.legs || [];
+  const distance = legs.length ? legs.reduce((sum, leg) => sum + leg.distanceKm, 0) : route.distance;
+  const drivingMinutes = legs.length ? legs.reduce((sum, leg) => sum + leg.durationMinutes, 0) : route.duration;
+  const configuredServiceMinutes = Math.max(0, Number(settings.serviceMinutesPerDelivery) || 0);
+  const serviceMinutes = deliveries * configuredServiceMinutes;
+  const consumption = Number(vehicle.consumption);
+  const fuelPrice = Number(settings.fuelPrices[vehicle.fuelType]);
+  const fuelLitres = distance * consumption / 100;
+  const fuelCost = fuelLitres * fuelPrice;
+  const maintenance = distance * Number(vehicle.maintenancePerKm || 0);
+  const driver = (drivingMinutes + serviceMinutes) / 60 * Number(settings.driverHourlyCost || 0);
+  const tolls = settings.includeTolls ? Number(settings.tollCharges || 0) : 0;
+  const loading = settings.includeLoading ? Number(settings.loadingCharges || 0) : 0;
+  const parking = settings.includeParking ? Number(settings.parkingCharges || 0) : 0;
+  const other = settings.includeOther ? Number(settings.otherExpenses || 0) : 0;
+  const fixed = settings.includeFixed ? Number(settings.fixedTripCost || 0) : 0;
+  const total = fuelCost + maintenance + driver + tolls + loading + parking + other + fixed;
+  return {
+    distance, drivingMinutes, serviceMinutes, fuelLitres, fuelCost, maintenance, driver,
+    tolls, loading, parking, other, fixed, total,
+    perDelivery: deliveries > 0 ? total / deliveries : null,
+    legs: legs.map(leg => {
+      const legFuelLitres = leg.distanceKm * consumption / 100;
+      const fuelCostPKR = legFuelLitres * fuelPrice;
+      const maintenanceContribution = leg.distanceKm * Number(vehicle.maintenancePerKm || 0);
+      const driverContribution = (leg.durationMinutes + (leg.toId === 'start' ? 0 : configuredServiceMinutes)) / 60 * Number(settings.driverHourlyCost || 0);
+      return { ...leg, fuelLitres: legFuelLitres, fuelCostPKR, maintenanceContribution, driverContribution, directCostContribution: fuelCostPKR + maintenanceContribution + driverContribution };
+    }),
+  };
+}
+function routeCandidateResult(candidate: GoogleRouteCandidate, method: string, provider: string, originAddress: string, destinationAddress: string, warehouseId: string): Result {
+  return {
+    order: candidate.order.map(id => id === 'start' ? warehouseId : id),
+    distance: candidate.distanceKm,
+    duration: candidate.durationMinutes,
+    cost: candidate.costPKR,
+    method,
+    provider,
+    polyline: candidate.encodedPolyline,
+    markers: candidate.markers,
+    originAddress,
+    destinationAddress,
+    legs: candidate.legs || [],
+  };
+}
+function chooseGoogleCandidate(data: GoogleRouteResponse, objective: string, vehicle: VehicleProfile, settings: VehicleSettings, deliveries: number) {
+  const candidates = [data.original, data.optimized];
+  const costs = candidates.map(route => calculateRouteCosts({ distance: route.distanceKm, duration: route.durationMinutes, legs: route.legs }, vehicle, settings, deliveries).total);
+  if (objective === 'shortest') return candidates[0].distanceKm <= candidates[1].distanceKm ? candidates[0] : candidates[1];
+  if (objective === 'fastest') return candidates[0].durationMinutes <= candidates[1].durationMinutes ? candidates[0] : candidates[1];
+  if (objective === 'lowest-cost') return candidates[costs[0] <= costs[1] ? 0 : 1];
+  const distances = candidates.map(route => route.distanceKm), durations = candidates.map(route => route.durationMinutes);
+  const normalize = (value: number, values: number[]) => (value - Math.min(...values)) / (Math.max(...values) - Math.min(...values) || 1);
+  const scores = candidates.map((route, index) => (normalize(route.distanceKm, distances) + normalize(route.durationMinutes, durations) + normalize(costs[index], costs)) / 3);
+  return candidates[scores[0] <= scores[1] ? 0 : 1];
+}
+function googleCandidateObjective(route: GoogleRouteCandidate, data: GoogleRouteResponse, objective: string, vehicle: VehicleProfile, settings: VehicleSettings, deliveries: number) {
+  const candidates = [data.original, data.optimized];
+  if (objective === 'shortest') return route.distanceKm;
+  if (objective === 'fastest') return route.durationMinutes;
+  const costs = candidates.map(candidate => calculateRouteCosts({ distance: candidate.distanceKm, duration: candidate.durationMinutes, legs: candidate.legs }, vehicle, settings, deliveries).total);
+  if (objective === 'lowest-cost') return calculateRouteCosts({ distance: route.distanceKm, duration: route.durationMinutes, legs: route.legs }, vehicle, settings, deliveries).total;
+  const distances = candidates.map(candidate => candidate.distanceKm), durations = candidates.map(candidate => candidate.durationMinutes);
+  const index = route === data.original ? 0 : 1;
+  const normalize = (value: number, values: number[]) => (value - Math.min(...values)) / (Math.max(...values) - Math.min(...values) || 1);
+  return (normalize(route.distanceKm, distances) + normalize(route.durationMinutes, durations) + normalize(costs[index], costs)) / 3;
+}
 function readStored<T>(key: string, fallback: T): T {
   try { const raw = localStorage.getItem(key); return raw ? JSON.parse(raw) as T : fallback; }
   catch { return fallback; }
@@ -567,12 +722,25 @@ function App() {
   const [search, setSearch] = useState(''),
     [notice, setNotice] = useState(''),
     [selected, setSelected] = useState<string[]>(() => readStored<string[]>('sr.selected', [])),
-    [result, setResult] = useState<Result | null>(() => { const saved = readStored<Result | null>('sr.route.result', null); return saved && Number.isFinite(saved.distance) && Number.isFinite(saved.duration) && Number.isFinite(saved.cost) && Array.isArray(saved.order) ? saved : null; });
+    [result, setResult] = useState<Result | null>(() => {
+      const saved = readStored<Result | null>('sr.route.result', null);
+      if (!saved || !Number.isFinite(saved.distance) || !Number.isFinite(saved.duration) || !Number.isFinite(saved.cost) || !Array.isArray(saved.order)) return null;
+      const warehouseId = locations.find(point => point.type === 'Warehouse')?.id;
+      return warehouseId ? { ...saved, order: saved.order.map(id => id === 'start' ? warehouseId : id) } : saved;
+    });
   const [apiState, setApiState] = useState('checking'),
     [routeBusy, setRouteBusy] = useState(false),
     [routeError, setRouteError] = useState(''),
-    [optimizationResult, setOptimizationResult] = useState<OptimizationResult | null>(() => { const saved = readStored<OptimizationResult | null>('sr.route.optimization', null); return saved && Number.isFinite(saved.beforeDistance) && Number.isFinite(saved.afterDistance) && Number.isFinite(saved.beforeCost) && Number.isFinite(saved.afterCost) && Array.isArray(saved.originalOrder) && Array.isArray(saved.optimizedOrder) ? saved : null; }),
+    [optimizationResult, setOptimizationResult] = useState<OptimizationResult | null>(() => {
+      const saved = readStored<OptimizationResult | null>('sr.route.optimization', null);
+      if (!saved || !Number.isFinite(saved.beforeDistance) || !Number.isFinite(saved.afterDistance) || !Number.isFinite(saved.beforeCost) || !Number.isFinite(saved.afterCost) || !Array.isArray(saved.originalOrder) || !Array.isArray(saved.optimizedOrder)) return null;
+      const warehouseId = locations.find(point => point.type === 'Warehouse')?.id;
+      if (!warehouseId) return saved;
+      const replaceStart = (order: string[]) => order.map(id => id === 'start' ? warehouseId : id);
+      return { ...saved, originalOrder: replaceStart(saved.originalOrder), optimizedOrder: replaceStart(saved.optimizedOrder) };
+    }),
     [algorithm, setAlgorithm] = useState<'nn-2opt' | 'dijkstra'>(() => String(savedSettings.algorithm ?? 'nn-2opt') as 'nn-2opt' | 'dijkstra'),
+    [routeObjective, setRouteObjective] = useState(() => String(savedSettings.routeObjective ?? 'balanced')),
     [returnToWarehouse, setReturnToWarehouse] = useState(savedSettings.returnToWarehouse !== false),
     [alpha, setAlpha] = useState(String(savedSettings.alpha ?? '1')),
     [beta, setBeta] = useState(String(savedSettings.beta ?? '0.5')),
@@ -582,6 +750,7 @@ function App() {
     [modal, setModal] = useState(false),
     [editing, setEditing] = useState<Location | null>(null),
     [lastRun, setLastRun] = useState(() => readStored<string>('sr.lastRun', 'Not run yet'));
+  const [vehicleSettings, setVehicleSettings] = useState<VehicleSettings>(() => normalizeVehicleSettings(readStored<unknown>('sr.vehicle.settings', null)));
   const [rate, setRate] = useState(String(savedSettings.rate ?? '92')),
     [speed, setSpeed] = useState(String(savedSettings.speed ?? '28')),
     [trafficFactor, setTrafficFactor] = useState(String(savedSettings.trafficFactor ?? '1.15')),
@@ -610,7 +779,8 @@ function App() {
   useEffect(() => { localStorage.setItem('sr.route.result', JSON.stringify(result)); }, [result]);
   useEffect(() => { localStorage.setItem('sr.route.optimization', JSON.stringify(optimizationResult)); }, [optimizationResult]);
   useEffect(() => { localStorage.setItem('sr.lastRun', JSON.stringify(lastRun)); }, [lastRun]);
-  useEffect(() => { localStorage.setItem('sr.settings', JSON.stringify({rate,speed,trafficFactor,handling,traffic,notifications,alpha,beta,gamma,fuelRate,maxIterations,returnToWarehouse,algorithm})); }, [rate,speed,trafficFactor,handling,traffic,notifications,alpha,beta,gamma,fuelRate,maxIterations,returnToWarehouse,algorithm]);
+  useEffect(() => { localStorage.setItem('sr.settings', JSON.stringify({rate,speed,trafficFactor,handling,traffic,notifications,alpha,beta,gamma,fuelRate,maxIterations,returnToWarehouse,algorithm,routeObjective})); }, [rate,speed,trafficFactor,handling,traffic,notifications,alpha,beta,gamma,fuelRate,maxIterations,returnToWarehouse,algorithm,routeObjective]);
+  useEffect(() => { localStorage.setItem('sr.vehicle.settings', JSON.stringify(vehicleSettings)); }, [vehicleSettings]);
   useEffect(() => {
     api
       .get('/api/health')
@@ -619,6 +789,18 @@ function App() {
   }, []);
   const deliveries = locations.filter(p => p.type === 'Delivery'),
     warehouse = locations.find(p => p.type === 'Warehouse');
+  const selectedVehicle = vehicleSettings.vehicles.find(profile => profile.id === vehicleSettings.selectedVehicle) || defaultVehicleProfiles[1];
+  const routeCosts = useMemo(
+    () => {
+      if (!result) return null;
+      const required = [vehicleSettings.fuelPrices[selectedVehicle.fuelType], selectedVehicle.consumption];
+      const optional = [selectedVehicle.maintenancePerKm, vehicleSettings.driverHourlyCost, vehicleSettings.tollCharges, vehicleSettings.loadingCharges, vehicleSettings.parkingCharges, vehicleSettings.otherExpenses, vehicleSettings.fixedTripCost, vehicleSettings.serviceMinutesPerDelivery];
+      if (required.some(value => !Number.isFinite(Number(value)) || Number(value) <= 0) || optional.some(value => !Number.isFinite(Number(value)) || Number(value) < 0)) return null;
+      return calculateRouteCosts(result, selectedVehicle, vehicleSettings, selected.length);
+    },
+    [result, selectedVehicle, vehicleSettings, selected.length]
+  );
+  const routeWeight = selected.reduce((sum, id) => sum + (locations.find(point => point.id === id)?.weight || 0), 0);
   useEffect(() => { const validIds = new Set(locations.filter(p => p.type === 'Delivery').map(p => p.id)); setSelected(old => { const next = old.filter(id => validIds.has(id)); return next.length === old.length ? old : next; }); }, [locations]);
   const computed = useMemo(() => heuristic(locations), [locations]),
     filtered = locations.filter(p =>
@@ -633,6 +815,49 @@ function App() {
     setMobile(false);
     setSearch('');
   };
+  const updateVehicleSettings = (patch: Partial<VehicleSettings>) => {
+    setVehicleSettings(old => ({ ...old, ...patch }));
+    setOptimizationResult(null);
+  };
+  const updateVehicle = (patch: Partial<VehicleProfile>) => {
+    setVehicleSettings(old => ({
+      ...old,
+      vehicles: old.vehicles.map(profile => profile.id === old.selectedVehicle ? { ...profile, ...patch } : profile),
+    }));
+    setOptimizationResult(null);
+  };
+  const vehicleConfigurationError = () => {
+    const fuelPrice = Number(vehicleSettings.fuelPrices[selectedVehicle.fuelType]);
+    if (!Number.isFinite(fuelPrice) || fuelPrice <= 0) return 'Enter a fuel price greater than zero PKR per litre for ' + selectedVehicle.fuelType + '.';
+    const consumption = Number(selectedVehicle.consumption);
+    if (!Number.isFinite(consumption) || consumption <= 0) return 'Enter a fuel consumption greater than zero litres per 100 km.';
+    const nonNegative = [
+      selectedVehicle.maintenancePerKm,
+      vehicleSettings.driverHourlyCost,
+      vehicleSettings.tollCharges,
+      vehicleSettings.loadingCharges,
+      vehicleSettings.parkingCharges,
+      vehicleSettings.otherExpenses,
+      vehicleSettings.fixedTripCost,
+      vehicleSettings.serviceMinutesPerDelivery,
+    ];
+    if (nonNegative.some(value => !Number.isFinite(Number(value)) || Number(value) < 0)) return 'Vehicle operating costs and service time must be zero or greater.';
+    if (selectedVehicle.capacityKg.trim() && (!Number.isFinite(Number(selectedVehicle.capacityKg)) || Number(selectedVehicle.capacityKg) < 0)) return 'Vehicle capacity must be zero or greater.';
+    return null;
+  };
+  const googleCostInputs = () => ({
+    fuelPricePerLitre: Number(vehicleSettings.fuelPrices[selectedVehicle.fuelType]),
+    fuelConsumptionLPer100Km: Number(selectedVehicle.consumption),
+    driverHourlyCost: Number(vehicleSettings.driverHourlyCost),
+    vehicleCostPerKm: Number(selectedVehicle.maintenancePerKm),
+    handlingCostPerPackage: 0,
+    tollCharges: vehicleSettings.includeTolls ? Number(vehicleSettings.tollCharges) : 0,
+    loadingUnloadingCharges: vehicleSettings.includeLoading ? Number(vehicleSettings.loadingCharges) : 0,
+    parkingCharges: vehicleSettings.includeParking ? Number(vehicleSettings.parkingCharges) : 0,
+    otherExpenses: vehicleSettings.includeOther ? Number(vehicleSettings.otherExpenses) : 0,
+    fixedTripCost: vehicleSettings.includeFixed ? Number(vehicleSettings.fixedTripCost) : 0,
+  });
+  const currentVehicleError = vehicleConfigurationError();
   const openForm = (p?: Location) => {
     setEditing(p || null);
     setForm(
@@ -694,6 +919,7 @@ function App() {
     );
     setModal(false);
     setResult(null);
+    setOptimizationResult(null);
     toast(editing ? 'Location updated.' : 'Location added.');
   };
   const remove = (id: string) => {
@@ -706,6 +932,7 @@ function App() {
     setLocations(old => old.filter(p => p.id !== id));
     setSelected(old => old.filter(x => x !== id));
     setResult(null);
+    setOptimizationResult(null);
     toast('Location removed.');
   };
   const optimize = async () => {
@@ -714,17 +941,19 @@ function App() {
     const pts = locations.filter(p => p.type === 'Warehouse' || selected.includes(p.id));
     if (pts.length < 2 || pts.length > 26) { setRouteError('Google Maps supports up to 25 delivery waypoints per route.'); return; }
     if (pts.some(p => !p.address.trim())) { setRouteError('Every selected stop needs a complete street address.'); return; }
-    if (!Number.isFinite(Number(rate)) || Number(rate) <= 0 || !Number.isFinite(Number(handling)) || Number(handling) < 0) { setRouteError('Enter a positive fuel cost per kilometre and non-negative handling cost.'); return; }
+    const configError = vehicleConfigurationError();
+    if (configError) { setRouteError(configError); return; }
     setRouteBusy(true); setRouteError(''); setResult(null);
     try {
       const response = await api.post('/api/google/routes', {
         origin: { name: warehouse.name, address: warehouse.address },
-        locations: pts.filter(p => p.type === 'Delivery').map(p => ({ id: p.id, name: p.name, address: p.address, packages: Math.max(1, p.demand || 1), serviceMinutes: 5 })),
-        returnToWarehouse: true,
-        costs: { fuelPricePerLitre: 0, fuelConsumptionLPer100Km: 8, driverHourlyCost: 0, vehicleCostPerKm: Number(rate), handlingCostPerPackage: Number(handling), fixedTripCost: 0 }
+        locations: pts.filter(p => p.type === 'Delivery').map(p => ({ id: p.id, name: p.name, address: p.address, packages: Math.max(1, p.demand || 1), serviceMinutes: Number(vehicleSettings.serviceMinutesPerDelivery) })),
+        returnToWarehouse,
+        costs: googleCostInputs(),
       });
       const data = response.data as GoogleRouteResponse;
-      setResult({ order: data.optimized.order, distance: data.optimized.distanceKm, duration: data.optimized.durationMinutes, cost: data.optimized.costPKR, method: data.provider + ' · waypoint-optimized driving route', provider: data.provider, polyline: data.optimized.encodedPolyline, markers: data.optimized.markers, originAddress: data.originAddress, destinationAddress: data.destinationAddress });
+      const candidate = chooseGoogleCandidate(data, routeObjective, selectedVehicle, vehicleSettings, selected.length);
+      setResult(routeCandidateResult(candidate, data.provider + ' · road-route candidate selected by ' + routeObjective.replace('-', ' '), data.provider, data.originAddress, data.destinationAddress, warehouse.id));
       setApiState('online'); setLastRun(new Date().toLocaleTimeString()); toast('Google Maps road route calculated successfully.');
     } catch (err) { setRouteError(err instanceof Error ? err.message : 'Google Maps route request failed.'); setApiState('local'); }
     finally { setRouteBusy(false); }
@@ -733,29 +962,36 @@ function App() {
     if (!warehouse || selected.length === 0) { setRouteError('Select a warehouse and at least one delivery stop.'); return; }
     const pts = locations.filter(p => p.type === 'Warehouse' || selected.includes(p.id));
     if (pts.length > 26 || pts.some(p => !p.address.trim())) { setRouteError('Google waypoint optimization supports up to 25 addressed delivery stops.'); return; }
+    const configError = vehicleConfigurationError();
+    if (configError) { setRouteError(configError); return; }
     setRouteBusy(true); setRouteError(''); setOptimizationResult(null);
     try {
       const response = await api.post('/api/google/routes', {
         origin: { name: warehouse.name, address: warehouse.address },
-        locations: pts.filter(p => p.type === 'Delivery').map(p => ({ id: p.id, name: p.name, address: p.address, packages: Math.max(1, p.demand || 1), serviceMinutes: 5 })),
-        returnToWarehouse: true,
-        costs: { fuelPricePerLitre: 0, fuelConsumptionLPer100Km: 8, driverHourlyCost: 0, vehicleCostPerKm: Number(rate), handlingCostPerPackage: Number(handling), fixedTripCost: 0 }
+        locations: pts.filter(p => p.type === 'Delivery').map(p => ({ id: p.id, name: p.name, address: p.address, packages: Math.max(1, p.demand || 1), serviceMinutes: Number(vehicleSettings.serviceMinutesPerDelivery) })),
+        returnToWarehouse,
+        costs: googleCostInputs(),
       });
       const data = response.data as GoogleRouteResponse;
-      const route: Result = { order: data.optimized.order, distance: data.optimized.distanceKm, duration: data.optimized.durationMinutes, cost: data.optimized.costPKR, method: data.provider + ' · traffic-aware waypoint optimization', provider: data.provider, polyline: data.optimized.encodedPolyline, markers: data.optimized.markers, originAddress: data.originAddress, destinationAddress: data.destinationAddress };
-      const improvement = data.original.durationMinutes > 0 ? ((data.original.durationMinutes - data.optimized.durationMinutes) / data.original.durationMinutes) * 100 : 0;
+      const candidate = chooseGoogleCandidate(data, routeObjective, selectedVehicle, vehicleSettings, selected.length);
+      const route = routeCandidateResult(candidate, data.provider + ' · Google Maps route candidate selected by ' + routeObjective.replace('-', ' '), data.provider, data.originAddress, data.destinationAddress, warehouse.id);
+      const beforeCosts = calculateRouteCosts({ distance: data.original.distanceKm, duration: data.original.durationMinutes, legs: data.original.legs }, selectedVehicle, vehicleSettings, selected.length);
+      const afterCosts = calculateRouteCosts({ distance: candidate.distanceKm, duration: candidate.durationMinutes, legs: candidate.legs }, selectedVehicle, vehicleSettings, selected.length);
+      const beforeObjective = googleCandidateObjective(data.original, data, routeObjective, selectedVehicle, vehicleSettings, selected.length);
+      const afterObjective = googleCandidateObjective(candidate, data, routeObjective, selectedVehicle, vehicleSettings, selected.length);
+      const improvement = beforeObjective > 0 ? ((beforeObjective - afterObjective) / beforeObjective) * 100 : 0;
       setResult(route);
       setOptimizationResult({
-        algorithm: 'Google Maps Routes API · optimized waypoint order',
-        originalOrder: data.original.order, optimizedOrder: data.optimized.order,
-        beforeDistance: data.original.distanceKm, afterDistance: data.optimized.distanceKm,
-        beforeObjective: data.original.durationMinutes, afterObjective: data.optimized.durationMinutes,
-        beforeDuration: data.original.durationMinutes, afterDuration: data.optimized.durationMinutes,
-        beforeCost: data.original.costPKR, afterCost: data.optimized.costPKR,
+        algorithm: 'Google Maps Routes API · ' + routeObjective.replace('-', ' ') + ' selected from original and waypoint-optimized road routes',
+        originalOrder: data.original.order.map(id => id === 'start' ? warehouse.id : id), optimizedOrder: candidate.order.map(id => id === 'start' ? warehouse.id : id),
+        beforeDistance: data.original.distanceKm, afterDistance: candidate.distanceKm,
+        beforeObjective, afterObjective,
+        beforeDuration: data.original.durationMinutes, afterDuration: candidate.durationMinutes,
+        beforeCost: beforeCosts.total, afterCost: afterCosts.total,
         improvement, iterations: 1, history: [], edgeCount: pts.length * (pts.length - 1) / 2,
         googleRoute: route,
       });
-      setApiState('online'); setLastRun(new Date().toLocaleTimeString()); toast('Google Maps optimized the road route using traffic-aware travel times.');
+      setApiState('online'); setLastRun(new Date().toLocaleTimeString()); toast('Google Maps route candidates compared using the selected objective.');
     } catch (err) { setRouteError(err instanceof Error ? err.message : 'Google Maps optimization failed.'); setApiState('local'); }
     finally { setRouteBusy(false); }
   };
@@ -764,6 +1000,7 @@ function App() {
     setLocations(seed);
     setSelected([]);
     setResult(null);
+    setOptimizationResult(null);
     toast('Synthetic sample network restored.');
   };
   const csv = () => {
@@ -815,7 +1052,10 @@ function App() {
       ['Triple integral', triple ? String(triple.formula)+'; result='+String(triple.result)+'; method='+String(triple.method)+'; bounds='+JSON.stringify(triple.bounds)+'; exact='+String(triple.exact??'not available')+'; evaluations='+String(triple.evaluations)+'; absolute error='+String(triple.absoluteError??'not available') : 'No saved calculation']
     ];
     const html = '<!doctype html><html><head><meta charset="utf-8"><title>SmartRoute 3D · Technical Report</title><style>body{font:12px Arial,sans-serif;color:#172633;margin:28px}h1{margin:0;color:#123e40}h2{font-size:16px;border-bottom:2px solid #16b8a6;padding-bottom:6px;margin-top:26px}.muted{color:#60717d}.notice{padding:10px;background:#fff6e5;border-left:3px solid #f5a623}table{width:100%;border-collapse:collapse;margin:10px 0}th,td{border:1px solid #d8e1e5;padding:7px;text-align:left;font-size:10px}th{background:#edf3f4}p{line-height:1.55;overflow-wrap:anywhere}.map{border:1px solid #d8e1e5;margin-top:12px}@media print{body{margin:14mm}h2{break-after:avoid}table{break-inside:auto}tr{break-inside:avoid}}</style></head><body><h1>SmartRoute 3D</h1><p class="muted">Delivery Route & Mathematical Optimization · Technical report · '+esc(new Date().toLocaleString())+'</p><div class="notice">Model disclosure: locations may be synthetic or user-entered. Distances use planar X/Y coordinates; traffic multipliers are configured assumptions, not live road data. Browser-local persistence is used in this prototype.</div><h2>1. Delivery network</h2><p><b>Warehouse:</b> '+esc(warehouse?.name||'Not configured')+' · <b>Destinations:</b> '+deliveries.length+' · <b>Selected:</b> '+selected.length+'</p><table><thead><tr><th>Location</th><th>Customer</th><th>Type</th><th>X</th><th>Y</th><th>Priority</th><th>Demand</th></tr></thead><tbody>'+locationRows+'</tbody></table><svg class="map" viewBox="0 0 720 260" width="100%" role="img" aria-label="Coordinate network and calculated route"><polyline points="'+routePath+'" fill="none" stroke="#168f83" stroke-width="3"/>'+dots+'</svg><h2>2. Route calculation</h2>'+(result?'<p><b>Estimate method:</b> '+esc(result.method)+' · <b>Sequence:</b> '+esc(names(result.order))+'</p><p><b>Distance:</b> '+result.distance+' road km · <b>Duration:</b> '+result.duration+' estimated minutes · <b>Cost:</b> '+esc(fmt(result.cost))+'</p>':'<p>No route estimate has been run.</p>')+opt+'<p><b>Cost assumptions:</b> '+esc(rate)+' PKR/distance unit · '+esc(speed)+' distance units/hour · traffic multiplier '+esc(trafficFactor)+' · handling '+esc(handling)+' PKR/stop.</p><h2>3. Mathematical models and latest results</h2><table><thead><tr><th>Module</th><th>Saved function, method and result</th></tr></thead><tbody>'+calcRows.map(r=>'<tr><td>'+esc(r[0])+'</td><td>'+esc(r[1])+'</td></tr>').join('')+'</tbody></table><h2>4. Numerical interpretation</h2><p>Euclidean segment distance: d=√((x₂−x₁)²+(y₂−y₁)²). Route distance is the sum of route segments. The optimization objective is J=α·Distance+β·TrafficCost+γ·FuelCost. Double integrals approximate ∬R f(x,y)dA; triple integrals approximate ∭E f(x,y,z)dV, with the third coordinate interpreted as time in the space-time traffic model.</p><p class="muted">This report includes only calculation snapshots available in this browser at export time. Exact answers are included only where the module provides an analytical verification case.</p><script>window.addEventListener("load",()=>setTimeout(()=>window.print(),250));</script></body></html>';
-    popup.document.open(); popup.document.write(html); popup.document.close(); popup.focus();
+    const reportHtml = html
+      .replace(/<b>Cost:<\/b>[^<]*<\/p>/, () => '<b>Cost:</b> ' + esc(routeCosts ? fmtPKR(routeCosts.total) : 'Unavailable—verify vehicle settings') + '</p>')
+      .replace(/<b>Cost assumptions:<\/b>[^<]*<\/p>/, () => '<b>Vehicle cost assumptions:</b> ' + esc(selectedVehicle.category) + ' · ' + esc(selectedVehicle.fuelType) + ' · ' + esc(selectedVehicle.consumption) + ' L/100 km · ' + esc(vehicleSettings.fuelPrices[selectedVehicle.fuelType]) + ' PKR/L · maintenance ' + esc(selectedVehicle.maintenancePerKm) + ' PKR/km · driver ' + esc(vehicleSettings.driverHourlyCost) + ' PKR/hour.</p>');
+    popup.document.open(); popup.document.write(reportHtml); popup.document.close(); popup.focus();
   };
   const desc: Record<Page, string> = {
     Dashboard:
@@ -905,8 +1145,8 @@ function App() {
         )}
         {stat(
           'Estimated delivery cost',
-          result ? fmt(result.cost) : 'Not calculated',
-          'Fuel + handling estimate from Google distance',
+          result && routeCosts ? fmtPKR(routeCosts.total) : result ? 'Update vehicle inputs' : 'Not calculated',
+          'Current vehicle and configured operating expenses',
           Gauge
         )}
       </div>
@@ -968,10 +1208,10 @@ function App() {
           </button>
         </section>
         <section className="panel">
-          <div className="eyebrow">COST MODEL / SIMULATED</div>
-          <h2>Weekly operating cost</h2>
+          <div className="eyebrow">COST MODEL / ESTIMATE</div>
+          <h2>Current trip operating cost</h2>
           <div className="chart-total">
-            {result ? fmt(result.cost) : '—'} <small>{result ? 'Google Maps route estimate' : 'Run a Google Maps route first'}</small>
+            {routeCosts ? fmtPKR(routeCosts.total) : '—'} <small>{routeCosts ? 'Using current vehicle and expense settings' : 'Run a route and configure valid vehicle costs'}</small>
           </div>
           <div className="bars">
             {[42, 61, 48, 78, 58, 88, 67].map((v, i) => (
@@ -1126,9 +1366,88 @@ function App() {
   const planner = (
     <>
       {heading('OPERATIONS / PLANNING', 'Route planner')}
+      <section className="route-hero">
+        <div className="route-hero-main">
+          <div className="route-hero-icon"><Route size={23} /></div>
+          <div className="route-hero-copy">
+            <div className="route-hero-kicker">SMARTROUTE / FLEET INTELLIGENCE <span><Activity size={11} /> ROAD-BASED COSTING</span></div>
+            <h2>Every route. <em>Every rupee.</em> In view.</h2>
+            <p>Set your vehicle assumptions, plan the stops, then see a transparent cost story from the first kilometre to the last delivery.</p>
+          </div>
+        </div>
+        <div className="route-hero-facts">
+          <div><MapPin size={14} /><b>{selected.length}</b><span>stops selected</span></div>
+          <div><Gauge size={14} /><b>{routeCosts ? routeCosts.distance.toFixed(1) + ' km' : 'Road data'}</b><span>{routeCosts ? 'route distance' : 'Google Maps'}</span></div>
+          <div><Zap size={14} /><b>{Number(vehicleSettings.fuelPrices[selectedVehicle.fuelType]) > 0 ? fmtPKR(Number(vehicleSettings.fuelPrices[selectedVehicle.fuelType])) + '/L' : 'Set fuel price'}</b><span>{selectedVehicle.fuelType} · PKR</span></div>
+        </div>
+      </section>
+      <section className="panel vehicle-config">
+        <div className="vehicle-config-heading">
+          <div className="vehicle-config-symbol"><Truck size={20} /></div>
+          <div><div className="eyebrow">01 / VEHICLE AND COST CONFIGURATION</div><h2>Configure this delivery vehicle</h2></div>
+          <span className="vehicle-config-badge"><Activity size={12} /> EDITABLE PROFILE</span>
+        </div>
+        <p className="muted">Illustrative consumption defaults are editable and are not guaranteed real-world figures. Prices and operating costs are stored in this browser.</p>
+        <div className="form-grid vehicle-fields">
+          <label><span className="field-label"><Truck size={13} /> Vehicle category</span>
+            <select value={selectedVehicle.id} onChange={e => updateVehicleSettings({ selectedVehicle: e.target.value as VehicleId })}>
+              {vehicleSettings.vehicles.map(vehicle => <option key={vehicle.id} value={vehicle.id}>{vehicle.category}</option>)}
+            </select>
+          </label>
+          <label><span className="field-label"><Zap size={13} /> Fuel type</span>
+            <select value={selectedVehicle.fuelType} onChange={e => updateVehicle({ fuelType: e.target.value as FuelType })}>
+              <option>Petrol</option><option>Diesel</option>
+            </select>
+          </label>
+          <label><span className="field-label"><Gauge size={13} /> Fuel consumption (L/100 km)</span>
+            <input type="number" min="0.01" step="0.1" value={selectedVehicle.consumption} onChange={e => updateVehicle({ consumption: e.target.value })} />
+          </label>
+          <label><span className="field-label"><Zap size={13} /> {selectedVehicle.fuelType} price (PKR/L)</span>
+            <input type="number" min="0.01" step="0.01" placeholder="Enter current price" value={vehicleSettings.fuelPrices[selectedVehicle.fuelType]} onChange={e => updateVehicleSettings({ fuelPrices: { ...vehicleSettings.fuelPrices, [selectedVehicle.fuelType]: e.target.value } })} />
+          </label>
+          <label>Vehicle name (optional)
+            <input value={selectedVehicle.name} onChange={e => updateVehicle({ name: e.target.value })} placeholder="Custom vehicle name" />
+          </label>
+          <label>Registration (optional)
+            <input value={selectedVehicle.registration} onChange={e => updateVehicle({ registration: e.target.value })} placeholder="Registration number" />
+          </label>
+          <label>Capacity (kg, optional)
+            <input type="number" min="0" step="0.1" value={selectedVehicle.capacityKg} onChange={e => updateVehicle({ capacityKg: e.target.value })} placeholder="Not specified" />
+          </label>
+          <label><span className="field-label"><Settings size={13} /> Maintenance (PKR/km)</span>
+            <input type="number" min="0" step="0.01" value={selectedVehicle.maintenancePerKm} onChange={e => updateVehicle({ maintenancePerKm: e.target.value })} />
+          </label>
+          <label><span className="field-label"><Clock3 size={13} /> Driver cost (PKR/hour)</span>
+            <input type="number" min="0" step="0.01" value={vehicleSettings.driverHourlyCost} onChange={e => updateVehicleSettings({ driverHourlyCost: e.target.value })} />
+          </label>
+          <label><span className="field-label"><Clock3 size={13} /> Service time per delivery (minutes)</span>
+            <input type="number" min="0" step="1" value={vehicleSettings.serviceMinutesPerDelivery} onChange={e => updateVehicleSettings({ serviceMinutesPerDelivery: e.target.value })} />
+          </label>
+        </div>
+        <div className="form-grid vehicle-fields objective-fields">
+          <label>Objective for route candidate selection
+            <select value={routeObjective} onChange={e => { setRouteObjective(e.target.value); setResult(null); setOptimizationResult(null); }}>
+              <option value="shortest">Shortest distance</option><option value="fastest">Fastest travel time</option><option value="lowest-cost">Lowest estimated operating cost</option><option value="balanced">Balanced distance, time and cost</option>
+            </select>
+          </label>
+          <label className="check-setting"><input type="checkbox" checked={returnToWarehouse} onChange={e => { setReturnToWarehouse(e.target.checked); setResult(null); setOptimizationResult(null); }} /> Return to warehouse</label>
+        </div>
+        <div className="eyebrow cost-subhead"><Activity size={12} /> OPTIONAL TRIP EXPENSES · ENABLE ONLY WHAT APPLIES</div>
+        <div className="form-grid vehicle-fields cost-options">
+          <label><span><input type="checkbox" checked={vehicleSettings.includeTolls} onChange={e => updateVehicleSettings({ includeTolls: e.target.checked })} /> Tolls (PKR/trip)</span><input type="number" min="0" step="0.01" value={vehicleSettings.tollCharges} onChange={e => updateVehicleSettings({ tollCharges: e.target.value })} /></label>
+          <label><span><input type="checkbox" checked={vehicleSettings.includeLoading} onChange={e => updateVehicleSettings({ includeLoading: e.target.checked })} /> Loading/unloading (PKR/trip)</span><input type="number" min="0" step="0.01" value={vehicleSettings.loadingCharges} onChange={e => updateVehicleSettings({ loadingCharges: e.target.value })} /></label>
+          <label><span><input type="checkbox" checked={vehicleSettings.includeParking} onChange={e => updateVehicleSettings({ includeParking: e.target.checked })} /> Parking (PKR/trip)</span><input type="number" min="0" step="0.01" value={vehicleSettings.parkingCharges} onChange={e => updateVehicleSettings({ parkingCharges: e.target.value })} /></label>
+          <label><span><input type="checkbox" checked={vehicleSettings.includeOther} onChange={e => updateVehicleSettings({ includeOther: e.target.checked })} /> Other expenses (PKR/trip)</span><input type="number" min="0" step="0.01" value={vehicleSettings.otherExpenses} onChange={e => updateVehicleSettings({ otherExpenses: e.target.value })} /></label>
+          <label><span><input type="checkbox" checked={vehicleSettings.includeFixed} onChange={e => updateVehicleSettings({ includeFixed: e.target.checked })} /> Fixed trip cost (PKR)</span><input type="number" min="0" step="0.01" value={vehicleSettings.fixedTripCost} onChange={e => updateVehicleSettings({ fixedTripCost: e.target.value })} /></label>
+        </div>
+        <div className="road selected-spec"><span><Truck size={13} /> Selected vehicle specification</span><b>{selectedVehicle.name.trim() || selectedVehicle.category} · {selectedVehicle.fuelType} · {selectedVehicle.consumption} L/100 km</b></div>
+        <div className="road"><span>Configured fuel price</span><b>{Number(vehicleSettings.fuelPrices[selectedVehicle.fuelType]) > 0 ? fmtPKR(Number(vehicleSettings.fuelPrices[selectedVehicle.fuelType])) + '/L' : 'Enter a current ' + selectedVehicle.fuelType.toLowerCase() + ' price'}</b></div>
+        {currentVehicleError && <div className="error-banner"><AlertCircle size={15}/>{currentVehicleError}</div>}
+        {routeWeight > 0 && selectedVehicle.capacityKg.trim() && routeWeight > Number(selectedVehicle.capacityKg) && <div className="error-banner"><AlertCircle size={15}/>Selected delivery weight ({routeWeight.toFixed(1)} kg) exceeds this vehicle's configured capacity ({selectedVehicle.capacityKg} kg).</div>}
+      </section>
       <div className="planner">
         <section className="panel">
-          <div className="eyebrow">01 / DESTINATIONS</div>
+          <div className="eyebrow">02 / DESTINATIONS</div>
           <h2>Choose delivery stops</h2>
           <p className="muted">Select one or more stops. An empty selection is not treated as all destinations.</p>
           {deliveries.map(p => (
@@ -1136,13 +1455,10 @@ function App() {
               <input
                 type="checkbox"
                 checked={selected.includes(p.id)}
-                onChange={e =>
-                  setSelected(old =>
-                    e.target.checked
-                      ? [...old, p.id]
-                      : old.filter(x => x !== p.id)
-                  )
-                }
+                onChange={e => {
+                  setSelected(old => e.target.checked ? [...old, p.id] : old.filter(x => x !== p.id));
+                  setResult(null); setOptimizationResult(null);
+                }}
               />
               <span>
                 <b>{p.name}</b>
@@ -1151,34 +1467,14 @@ function App() {
               <i>{p.demand} u</i>
             </label>
           ))}
-          <div className="form-grid">
-            <label>
-              Cost per km (PKR)
-              <input
-                type="number"
-                min="1"
-                value={rate}
-                onChange={e => setRate(e.target.value)}
-              />
-            </label>
-            <label>
-              Average speed (km/h)
-              <input
-                type="number"
-                min="1"
-                value={speed}
-                onChange={e => setSpeed(e.target.value)}
-              />
-            </label>
-          </div>
           <button className="btn primary full" onClick={optimize} disabled={routeBusy}>
             <Zap size={15} /> {routeBusy ? 'Calculating Google route…' : 'Calculate real Google Maps route'}
           </button>
-          <small className="muted">Google Maps Routes API · DRIVE · traffic-aware routing. Fuel and handling costs are estimates configured by you.</small>
+          <small className="muted">Google road distances and traffic-aware duration estimates are used when Maps is configured. Route objectives select between the returned original and waypoint-optimized candidates; this is a heuristic, not a global optimum.</small>
           {routeError && <div className="error-banner"><AlertCircle size={15}/>{routeError}</div>}
         </section>
         <section className="panel">
-          <div className="eyebrow">02 / GOOGLE MAPS ROAD VIEW</div>
+          <div className="eyebrow">03 / GOOGLE MAPS ROAD VIEW</div>
           <h2>Real driving route</h2>
           {result?.polyline ? <GoogleRoadMap route={result} /> : <div className="empty"><Navigation /><b>Google Maps route not calculated yet</b><small>Calculate a route to load real roads, stop markers and route geometry.</small></div>}
           {result && (
@@ -1193,7 +1489,7 @@ function App() {
               </div>
               <div>
                 <small>COST</small>
-                <b>{fmt(result.cost)}</b>
+                <b>{routeCosts ? fmtPKR(routeCosts.total) : 'Update vehicle costs'}</b>
               </div>
             </div>
           )}
@@ -1205,31 +1501,93 @@ function App() {
           <h2>Proposed stop sequence</h2>
           <div className="sequence">
             {result.order.map((id, i) => (
-              <span key={id}>
+              <span key={id + '-' + i}>
                 {i + 1}.{' '}
                 {locations.find(p => p.id === id)?.name || 'Removed stop'}
                 {i < result.order.length - 1 ? ' → ' : ''}
               </span>
             ))}
           </div>
-          <div className="info">{result.method} · road distance and traffic-aware duration returned by Google. Fuel and handling cost is calculated from returned road distance. Round trip to the warehouse is included.</div>
+          <div className="info">{result.method}. Distances and durations use Google road-route legs. Google traffic-aware durations are estimates, not guaranteed live traffic. {returnToWarehouse ? 'The return-to-warehouse leg is included.' : 'The route ends at the final delivery.'}</div>
         </section>
       )}
+      {result && routeCosts && <>
+        <section className="panel output">
+          <div className="eyebrow">04 / VEHICLE COST SUMMARY</div>
+          <h2>{selectedVehicle.name.trim() || selectedVehicle.category} · {selectedVehicle.fuelType}</h2>
+          <div className="stats-grid three">
+            {stat('Total estimated trip cost', fmtPKR(routeCosts.total), 'Configured expenses · PKR', Gauge)}
+            {stat('Average cost per delivery', routeCosts.perDelivery === null ? '—' : fmtPKR(routeCosts.perDelivery), 'Average allocation across ' + selected.length + ' planned deliveries', Truck)}
+            {stat('Fuel consumed', routeCosts.fuelLitres.toFixed(3) + ' L', fmtPKR(Number(vehicleSettings.fuelPrices[selectedVehicle.fuelType])) + ' per litre', Activity)}
+          </div>
+          <div className="dashboard-grid">
+            <div>
+              <div className="road"><span>Fuel price / consumption</span><b>{fmtPKR(Number(vehicleSettings.fuelPrices[selectedVehicle.fuelType]))}/L · {selectedVehicle.consumption} L/100 km</b></div>
+              <div className="road"><span>Total road distance</span><b>{routeCosts.distance.toFixed(3)} km</b></div>
+              <div className="road"><span>Driving time / service time</span><b>{(routeCosts.drivingMinutes / 60).toFixed(2)} h / {(routeCosts.serviceMinutes / 60).toFixed(2)} h</b></div>
+              <div className="road"><span>Planned deliveries</span><b>{selected.length}</b></div>
+            </div>
+            <div className="cost-breakdown">
+              <div className="road"><span>Fuel</span><b>{fmtPKR(routeCosts.fuelCost)}</b></div>
+              <div className="road"><span>Maintenance</span><b>{fmtPKR(routeCosts.maintenance)}</b></div>
+              <div className="road"><span>Driver (driving + service time)</span><b>{fmtPKR(routeCosts.driver)}</b></div>
+              <div className="road"><span>Tolls · loading · parking · other · fixed</span><b>{fmtPKR(routeCosts.tolls + routeCosts.loading + routeCosts.parking + routeCosts.other + routeCosts.fixed)}</b></div>
+            </div>
+          </div>
+          <details className="leg-details cost-component-details">
+            <summary>View full trip cost by component</summary>
+            <div className="component-breakdown">
+              <div><span>Fuel</span><b>{fmtPKR(routeCosts.fuelCost)}</b></div>
+              <div><span>Maintenance</span><b>{fmtPKR(routeCosts.maintenance)}</b></div>
+              <div><span>Driver · driving and service time</span><b>{fmtPKR(routeCosts.driver)}</b></div>
+              <div><span>Tolls {vehicleSettings.includeTolls ? '· enabled' : '· disabled'}</span><b>{fmtPKR(routeCosts.tolls)}</b></div>
+              <div><span>Loading/unloading {vehicleSettings.includeLoading ? '· enabled' : '· disabled'}</span><b>{fmtPKR(routeCosts.loading)}</b></div>
+              <div><span>Parking {vehicleSettings.includeParking ? '· enabled' : '· disabled'}</span><b>{fmtPKR(routeCosts.parking)}</b></div>
+              <div><span>Other expenses {vehicleSettings.includeOther ? '· enabled' : '· disabled'}</span><b>{fmtPKR(routeCosts.other)}</b></div>
+              <div><span>Fixed trip cost {vehicleSettings.includeFixed ? '· enabled' : '· disabled'}</span><b>{fmtPKR(routeCosts.fixed)}</b></div>
+              <div className="component-total"><span>Total estimated trip cost</span><b>{fmtPKR(routeCosts.total)}</b></div>
+            </div>
+          </details>
+          <details className="leg-details">
+            <summary>Detailed route-leg fuel breakdown</summary>
+            <div className="table-scroll"><table><thead><tr><th>Route leg</th><th>Distance</th><th>Estimated time</th><th>Fuel</th><th>Fuel cost</th><th>Direct variable cost</th></tr></thead><tbody>
+              {routeCosts.legs.map((leg, index) => <tr key={leg.fromId + '-' + leg.toId + '-' + index}><td>{leg.fromName} → {leg.toName}</td><td>{leg.distanceKm.toFixed(3)} km</td><td>{leg.durationMinutes.toFixed(1)} min</td><td>{(leg.fuelLitres || 0).toFixed(3)} L</td><td>{fmtPKR(leg.fuelCostPKR || 0)}</td><td>{fmtPKR(leg.directCostContribution)}</td></tr>)}
+              <tr><th>Total</th><th>{routeCosts.distance.toFixed(3)} km</th><th>{routeCosts.drivingMinutes.toFixed(1)} min</th><th>{routeCosts.fuelLitres.toFixed(3)} L</th><th>{fmtPKR(routeCosts.fuelCost)}</th><th>{fmtPKR(routeCosts.fuelCost + routeCosts.maintenance + routeCosts.driver)}</th></tr>
+            </tbody></table></div>
+            <p className="muted">Average cost per delivery is total trip cost divided by the number of planned deliveries; it is not an individual invoice. Direct variable leg cost includes fuel, maintenance, and driving/service time. Trip-wide extras remain in the summary above to avoid arbitrary double allocation.</p>
+          </details>
+        </section>
+        <section className="panel output">
+          <div className="eyebrow">05 / VEHICLE COST COMPARISON</div>
+          <h2>Same road route · configured vehicle assumptions</h2>
+          <p className="muted">All vehicles use this route's road distance and estimated time. Separate petrol and diesel prices and each vehicle's configured consumption, maintenance, and capacity assumptions apply; carrying capacity is not assumed to be equivalent.</p>
+          <div className="table-scroll"><table><thead><tr><th>Vehicle</th><th>Capacity / load</th><th>Fuel assumption</th><th>Fuel used</th><th>Fuel cost</th><th>Total operating cost</th><th>Cost/delivery</th></tr></thead><tbody>
+            {vehicleSettings.vehicles.map(vehicle => {
+              const price = Number(vehicleSettings.fuelPrices[vehicle.fuelType]);
+              const consumption = Number(vehicle.consumption), maintenanceRate = Number(vehicle.maintenancePerKm);
+              const comparable = Number.isFinite(price) && price > 0 && Number.isFinite(consumption) && consumption > 0 && Number.isFinite(maintenanceRate) && maintenanceRate >= 0
+                ? calculateRouteCosts(result, vehicle, vehicleSettings, selected.length)
+                : null;
+              const overCapacity = vehicle.capacityKg.trim() !== '' && Number.isFinite(Number(vehicle.capacityKg)) && routeWeight > Number(vehicle.capacityKg);
+              return <tr key={vehicle.id}><td>{vehicle.name.trim() || vehicle.category}{vehicle.id === selectedVehicle.id ? ' · selected' : ''}</td><td>{vehicle.capacityKg.trim() ? vehicle.capacityKg + ' kg' : 'Not specified'}{overCapacity && <span className="capacity-warning"> · load exceeds capacity</span>}</td><td>{vehicle.fuelType} · {vehicle.consumption} L/100 km · {Number.isFinite(price) && price > 0 ? fmtPKR(price) + '/L' : 'price not entered'}</td><td>{comparable ? comparable.fuelLitres.toFixed(3) + ' L' : '—'}</td><td>{comparable ? fmtPKR(comparable.fuelCost) : '—'}</td><td>{comparable ? fmtPKR(comparable.total) : '—'}</td><td>{comparable?.perDelivery === null || !comparable ? '—' : fmtPKR(comparable.perDelivery)}</td></tr>;
+            })}
+          </tbody></table></div>
+        </section>
+      </>}
     </>
   );
   const optimization = (
     <>
       {heading('MATHEMATICAL METHODS / ROUTING', 'Route optimization', <button className="btn primary" onClick={runOptimization}><Zap size={14} /> Run optimization</button>)}
-      <div className="sim-banner">GOOGLE MAPS ROUTING <span>Road geometry, route distance and traffic-aware travel time are calculated by Google Maps Routes API. Estimates depend on Google's traffic model.</span></div>
+      <div className="sim-banner">GOOGLE MAPS ROUTING <span>Uses actual Google road-route candidates and traffic-aware time estimates when configured. The selected objective chooses between the original and waypoint-optimized candidates; it does not prove a global optimum.</span></div>
       <div className="dashboard-grid">
         <section className="panel">
-          <div className="eyebrow">GOOGLE ROUTE ENGINE</div><h2>Traffic-aware waypoint optimization</h2>
+          <div className="eyebrow">GOOGLE ROUTE ENGINE</div><h2>Objective-based route candidate selection</h2>
           <div className="road"><span>Provider</span><b>Google Maps Routes API</b></div>
           <div className="road"><span>Travel mode</span><b>Driving · DRIVE</b></div>
-          <div className="road"><span>Optimization</span><b>Google waypoint order</b></div>
-          <label className="setting">Fuel cost per kilometre (PKR) <input type="number" min="0.01" step="1" value={rate} onChange={e => { setRate(e.target.value); setOptimizationResult(null); }} /></label>
-          <label className="setting">Handling cost per stop (PKR) <input type="number" min="0" step="1" value={handling} onChange={e => { setHandling(e.target.value); setOptimizationResult(null); }} /></label>
-          <div className="info">Google optimizes stop order primarily for travel time, while considering distance and turns. Traffic-aware duration uses Google's traffic model. Routes return to the warehouse.</div>
+          <div className="road"><span>Selected objective</span><b>{routeObjective.replace('-', ' ')}</b></div>
+          <div className="road"><span>Vehicle cost assumptions</span><b>{selectedVehicle.category} · {selectedVehicle.fuelType} · {selectedVehicle.consumption} L/100 km</b></div>
+          <div className="info">The app compares the selected-order route with Google's waypoint-optimized route using real road distances and durations. Lowest-cost and balanced modes score those two available candidates using your configured fuel, maintenance, and driver costs; balanced mode min-max normalizes distance, time, and cost and weights each equally (1/3). Neither searches all possible stop permutations. {returnToWarehouse ? 'Both candidates include the warehouse return.' : 'Both candidates end at the last delivery.'}</div>
           <button className="btn primary full" onClick={runOptimization} disabled={routeBusy}><Zap size={15} /> {routeBusy ? 'Optimizing with Google…' : 'Optimize real Google Maps route'}</button>
           {routeError && <div className="error-banner"><AlertCircle size={15}/>{routeError}</div>}
         </section>
@@ -1237,7 +1595,7 @@ function App() {
           <div className="eyebrow">SELECTED NETWORK</div><h2>Delivery stops ({selected.length})</h2>
           <p className="muted">Choose destinations in Route Planner first. Optimization uses only those stops.</p>
           <div className="road"><span>Warehouse</span><b>{warehouse?.name || 'Not configured'}</b></div>
-          {deliveries.map(p => <label className="stop" key={p.id}><input type="checkbox" checked={selected.includes(p.id)} onChange={e => { setSelected(old => e.target.checked ? [...old, p.id] : old.filter(id => id !== p.id)); setOptimizationResult(null); }} /><span><b>{p.name}</b><small>{p.address}</small></span></label>)}
+          {deliveries.map(p => <label className="stop" key={p.id}><input type="checkbox" checked={selected.includes(p.id)} onChange={e => { setSelected(old => e.target.checked ? [...old, p.id] : old.filter(id => id !== p.id)); setResult(null); setOptimizationResult(null); }} /><span><b>{p.name}</b><small>{p.address}</small></span></label>)}
         </section>
       </div>
       {optimizationResult && <>
@@ -1250,7 +1608,7 @@ function App() {
           <section className="panel"><div className="eyebrow">ROUTE SEQUENCE / BEFORE</div><h2>Original order</h2><div className="sequence">{optimizationResult.originalOrder.map((id, i) => <span key={id + i}>{i + 1}. {locations.find(p => p.id === id)?.name || id}{i < optimizationResult.originalOrder.length - 1 ? ' → ' : ''}</span>)}</div><div className="road"><span>Distance</span><b>{optimizationResult.beforeDistance.toFixed(3)} km</b></div><div className="road"><span>Estimated operating cost</span><b>{fmt(optimizationResult.beforeCost)}</b></div></section>
           <section className="panel"><div className="eyebrow">ROUTE SEQUENCE / AFTER</div><h2>Optimized order</h2><div className="sequence">{optimizationResult.optimizedOrder.map((id, i) => <span key={id + i}>{i + 1}. {locations.find(p => p.id === id)?.name || id}{i < optimizationResult.optimizedOrder.length - 1 ? ' → ' : ''}</span>)}</div><div className="road"><span>Distance</span><b>{optimizationResult.afterDistance.toFixed(3)} km</b></div><div className="road"><span>Estimated operating cost</span><b>{fmt(optimizationResult.afterCost)}</b></div></section>
         </div>
-        <section className="panel"><div className="eyebrow">GOOGLE ROUTE COMPARISON</div><h2>Traffic-aware travel time · before / after</h2><div className="bars"><div><i style={{height: Math.max(4, optimizationResult.beforeObjective / Math.max(optimizationResult.beforeObjective, optimizationResult.afterObjective, 1) * 100) + '%'}} /><small>BEFORE</small></div><div><i style={{height: Math.max(4, optimizationResult.afterObjective / Math.max(optimizationResult.beforeObjective, optimizationResult.afterObjective, 1) * 100) + '%'}} /><small>AFTER</small></div></div><div className="road"><span>Google travel time before</span><b>{(optimizationResult.beforeDuration ?? optimizationResult.beforeObjective).toFixed(1)} min</b></div><div className="road"><span>Google travel time after</span><b>{(optimizationResult.afterDuration ?? optimizationResult.afterObjective).toFixed(1)} min</b></div><div className="road"><span>Waypoint optimization</span><b>Google Maps API</b></div><div className="info">{optimizationResult.algorithm}. Improvement is computed from the objective values above; a negative or zero value is never presented as a gain.</div></section>
+        <section className="panel"><div className="eyebrow">GOOGLE ROUTE COMPARISON</div><h2>{routeObjective.replace('-', ' ')} · before / selected</h2><div className="bars"><div><i style={{height: Math.max(4, optimizationResult.beforeObjective / Math.max(optimizationResult.beforeObjective, optimizationResult.afterObjective, 1) * 100) + '%'}} /><small>BEFORE</small></div><div><i style={{height: Math.max(4, optimizationResult.afterObjective / Math.max(optimizationResult.beforeObjective, optimizationResult.afterObjective, 1) * 100) + '%'}} /><small>SELECTED</small></div></div><div className="road"><span>Google travel time before</span><b>{(optimizationResult.beforeDuration ?? optimizationResult.beforeObjective).toFixed(1)} min</b></div><div className="road"><span>Google travel time selected</span><b>{(optimizationResult.afterDuration ?? optimizationResult.afterObjective).toFixed(1)} min</b></div><div className="road"><span>Selected route cost</span><b>{fmt(optimizationResult.afterCost)}</b></div><div className="info">{optimizationResult.algorithm}. Improvement is computed for the chosen objective; negative, zero, or unavailable improvements are not represented as a gain.</div></section>
         <section className="panel"><div className="eyebrow">GOOGLE MAPS NETWORK</div><h2>Optimized road route</h2><GoogleRoadMap route={optimizationResult.googleRoute} /></section>
         <section className="panel"><div className="eyebrow">OPTIMIZATION HISTORY</div><h2>Objective by accepted iteration</h2>{optimizationResult.history.map(h => <div className="road" key={h.iteration}><span>Iteration {h.iteration}</span><b>{h.objective.toFixed(4)}</b></div>)}{!optimizationResult.history.length && <div className="empty">No improving 2-opt swaps were needed for this route.</div>}</section>
       </>}
@@ -1383,16 +1741,16 @@ function App() {
               {stat(
                 'Distance',
                 result.distance + ' km',
-                'Coordinate approximation',
+                'Google road distance',
                 Route
               )}
               {stat(
                 'Duration',
                 Math.round(result.duration) + ' min',
-                'Assumed stop time',
+                'Traffic-aware driving-time estimate',
                 Clock3
               )}
-              {stat('Cost', fmt(result.cost), 'User-defined cost model', Gauge)}
+              {stat('Cost', routeCosts ? fmt(routeCosts.total) : 'Update vehicle inputs', 'Current configured operating-cost model', Gauge)}
             </div>
             <div className="result-detail">
               <p>

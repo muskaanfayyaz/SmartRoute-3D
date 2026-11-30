@@ -124,13 +124,24 @@ npm run preview
 
 The frontend imports `@appdeploy/client`, and the backend imports `@appdeploy/sdk`; these are provided by the AppDeploy application environment rather than listed as standalone npm dependencies in this project. The API routes in `source/backend/` must be deployed or otherwise made available through that environment for backend-backed features to work. Without the API, the interface can still use its browser-local sample data and local calculations, but route API requests and backend status will not be available.
 
+### Deployment
+
+Deploy this project through an AppDeploy environment so both the frontend SDK and backend API routes are available:
+
+1. Connect the GitHub repository and set the application root to `source/`.
+2. Use `npm run build` as the build command and `dist/` as the static output directory.
+3. Ensure the AppDeploy backend deploys the handlers in `source/backend/` alongside the frontend. The frontend calls these APIs using `/api/...`.
+4. Configure the Google Maps secrets described below, then deploy and test the live URL.
+
+A static-only host can serve the built UI, but it will not provide the AppDeploy SDK or backend routes. Hosting elsewhere requires adapting those integrations and deploying equivalent `/api/...` endpoints.
+
 ### Google Maps setup
 
 To enable Google road routes and map rendering:
 
-1. Configure the `GOOGLE_MAPS_BROWSER_KEY` secret in the AppDeploy environment. Do not commit API keys to this repository.
-2. Enable the Google Routes API and Maps JavaScript API for the associated Google Cloud project.
-3. Restrict the key to the intended application and APIs, and confirm the key's allowed referrers match the deployed frontend.
+1. Configure both `GOOGLE_MAPS_BROWSER_KEY` and `GOOGLE_MAPS_ROUTES_API_KEY` secrets in the AppDeploy environment. Do not commit API keys to this repository.
+2. Enable the Google Routes API and Maps JavaScript API for the associated Google Cloud project, with billing enabled as required by Google.
+3. Restrict the browser key to the Maps JavaScript API and deployed site's referrers. Restrict the server key to the Routes API and, where supported, the backend's outbound IP addresses.
 4. Deploy the backend routes and open **Route Planner**. The UI reports a configuration/provider error when routing is unavailable.
 
 The route planner requires a configured warehouse, at least one selected delivery with an address, and supports up to 25 delivery waypoints per Google route.

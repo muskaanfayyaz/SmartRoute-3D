@@ -30,7 +30,7 @@ import {
   X,
   Zap,
 } from 'lucide-react';
-import { api } from '@appdeploy/client';
+import { api } from './api';
 
 type Location = { id: string; name: string; address: string; x: number; y: number; lat: number; lng: number; type: 'Warehouse' | 'Delivery'; demand: number; customer?: string; priority?: 'Low' | 'Normal' | 'High' | 'Urgent'; weight?: number; timeWindow?: string; };
 type Page =

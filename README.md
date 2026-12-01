@@ -66,7 +66,7 @@ Available fields include:
 - Vite 8
 - Tailwind CSS 3
 - Lucide icons
-- AppDeploy client and server SDKs for application API access
+- Express API server for hosted backend endpoints
 - Google Routes API and Maps JavaScript API for configured road routing and maps
 
 ## Repository layout
@@ -78,10 +78,12 @@ Available fields include:
 └── source/
     ├── backend/
     │   ├── index.ts                 # Health, route estimate/optimization, Google routes
+    │   ├── server.ts                # Express server entry point for Render
     │   ├── realtime.ts              # Realtime connection lifecycle
     │   └── realtime-subscribers.ts  # Entity subscription routes and notifications
     ├── src/
     │   ├── App.tsx                  # Application pages and calculation logic
+    │   ├── api.ts                   # Fetch client for the hosted API
     │   ├── index.css                # Application styles
     │   └── main.tsx                 # React entry point
     ├── tests/
@@ -102,47 +104,55 @@ See the [project report](./SmartRoute_3D_Project_Report.docx) for the accompanyi
 
 - Node.js compatible with the installed Vite version (Vite 8 requires a current supported Node.js release).
 - npm.
-- An AppDeploy environment for the application API and backend SDK integration.
+- Node.js 20 or later for the frontend build and API server.
 - Google Maps configuration only if you want to use Google road routing and map rendering.
 
-### Install and run the frontend
+### Install and run locally
 
-From the repository root:
+From `source/`, install dependencies and start the frontend:
 
 ```bash
-cd source
 npm install
+cp .env.example .env
 npm run dev
 ```
 
-Vite starts the development server and prints its local URL. To create and preview a production build:
+In a second terminal, start the API server:
 
 ```bash
-npm run build
-npm run preview
+npm run dev:server
 ```
 
-The frontend imports `@appdeploy/client`, and the backend imports `@appdeploy/sdk`; these are provided by the AppDeploy application environment rather than listed as standalone npm dependencies in this project. The API routes in `source/backend/` must be deployed or otherwise made available through that environment for backend-backed features to work. Without the API, the interface can still use its browser-local sample data and local calculations, but route API requests and backend status will not be available.
+Edit `source/.env` with local values before starting the services. The Vite development server proxies `/api` requests to `http://localhost:3001`; leave `VITE_API_BASE_URL` empty for local development. Set your Google keys in this file to enable Google Maps features. The local `.env` file is git-ignored; never commit real keys. To create and preview a production frontend build, run `npm run build` and `npm run preview`.
 
 ### Deployment
 
-Deploy this project through an AppDeploy environment so both the frontend SDK and backend API routes are available:
+The frontend is a Vercel Vite project; the API is a separate Render Web Service.
 
-1. Connect the GitHub repository and set the application root to `source/`.
-2. Use `npm run build` as the build command and `dist/` as the static output directory.
-3. Ensure the AppDeploy backend deploys the handlers in `source/backend/` alongside the frontend. The frontend calls these APIs using `/api/...`.
-4. Configure the Google Maps secrets described below, then deploy and test the live URL.
+**Deploy the API to Render first:**
 
-A static-only host can serve the built UI, but it will not provide the AppDeploy SDK or backend routes. Hosting elsewhere requires adapting those integrations and deploying equivalent `/api/...` endpoints.
+1. Create a **Web Service** connected to this GitHub repository.
+2. Set **Root Directory** to `source`, **Build Command** to `npm ci`, and **Start Command** to `npm run start:server`.
+3. Add `GOOGLE_MAPS_ROUTES_API_KEY` and `GOOGLE_MAPS_BROWSER_KEY` as Render environment variables. Add `CORS_ORIGINS` as a comma-separated list of the exact Vercel origin(s), without trailing slashes, for example `https://your-project.vercel.app,https://www.example.com`.
+4. Deploy and confirm `https://your-render-service.onrender.com/api/health` returns `{"status":"ok","mode":"route-optimization-engine"}`. Use the service URL in the next step.
+
+**Deploy the frontend to Vercel:**
+
+1. Import the same GitHub repository as a Vercel project.
+2. Set **Root Directory** to `source`, **Framework Preset** to Vite, **Build Command** to `npm run build`, and **Output Directory** to `dist`.
+3. Add `VITE_API_BASE_URL` with the Render service origin, such as `https://your-render-service.onrender.com` (no trailing slash).
+4. Deploy. Add the final Vercel production domain to Render's `CORS_ORIGINS` if it differs from the preview domain, then redeploy the Render service if needed.
+
+The backend listens on Render's `PORT`. The browser key is returned by `/api/google/maps-config`, so restrict it to your website's referrers and the Maps JavaScript API. Keep the Routes API key only in Render, restricted to the Routes API. Do not set either key as a `VITE_` variable. `.env.example` is a template; hosted environment variables must be configured in the Vercel and Render dashboards separately. Render free services may take a short time to wake after inactivity.
 
 ### Google Maps setup
 
 To enable Google road routes and map rendering:
 
-1. Configure both `GOOGLE_MAPS_BROWSER_KEY` and `GOOGLE_MAPS_ROUTES_API_KEY` secrets in the AppDeploy environment. Do not commit API keys to this repository.
+1. Configure `GOOGLE_MAPS_BROWSER_KEY` and `GOOGLE_MAPS_ROUTES_API_KEY` as Render environment variables. Do not commit API keys to this repository.
 2. Enable the Google Routes API and Maps JavaScript API for the associated Google Cloud project, with billing enabled as required by Google.
 3. Restrict the browser key to the Maps JavaScript API and deployed site's referrers. Restrict the server key to the Routes API and, where supported, the backend's outbound IP addresses.
-4. Deploy the backend routes and open **Route Planner**. The UI reports a configuration/provider error when routing is unavailable.
+4. Open **Route Planner** after both deployments. The UI reports a configuration/provider error when routing is unavailable.
 
 The route planner requires a configured warehouse, at least one selected delivery with an address, and supports up to 25 delivery waypoints per Google route.
 
@@ -181,7 +191,7 @@ The repository does not currently define an npm `test` script.
 
 - Sample coordinates and delivery data are illustrative and should not be treated as verified geographic data.
 - Local route optimization uses Euclidean X/Y distances and deterministic synthetic traffic multipliers. It does not model a real road network or live traffic.
-- Google route features require the appropriate AppDeploy backend and Google Cloud APIs and may be subject to Google usage limits and billing.
+- Google route features require the Render API server and Google Cloud APIs and may be subject to Google usage limits and billing.
 - User data and calculation snapshots are stored in the current browser's local storage; they are not synchronized across devices.
 
 ## License

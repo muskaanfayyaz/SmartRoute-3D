@@ -1,4 +1,9 @@
-import { router, json, error, secrets } from '@appdeploy/sdk';
+type ApiResult = { statusCode: number; body: unknown };
+type RouteContext = { body: unknown };
+type RouteHandler = (context: RouteContext) => Promise<ApiResult>;
+
+const json = (body: unknown, statusCode = 200): ApiResult => ({ statusCode, body });
+const error = (message: string, statusCode = 500): ApiResult => ({ statusCode, body: { error: message } });
 
 type Point = { id: string; x: number; y: number; type: 'Warehouse' | 'Delivery' };
 type Weights = { alpha: number; beta: number; gamma: number };
@@ -111,7 +116,7 @@ function nearestNeighbour(ids: string[], points: Map<string, Point>, graph: Map<
   return order;
 }
 
-export const handler = router({
+export const handler: Record<string, RouteHandler[]> = {
   'GET /api/health': [async () => json({ status: 'ok', mode: 'route-optimization-engine' })],
   'POST /api/route/estimate': [async ({ body }) => {
     const payload = body as { locations?: Point[]; fuelCostPerUnit?: number; averageSpeed?: number; trafficMultiplier?: number; handlingCost?: number };
@@ -180,12 +185,8 @@ export const handler = router({
   }],
 
   'GET /api/google/maps-config': [async () => {
-    const names = await secrets.listSecretNames();
-    if (!names.includes('GOOGLE_MAPS_BROWSER_KEY')) return json({ configured: false });
-    try {
-      const browserKey = await secrets.readSecret('GOOGLE_MAPS_BROWSER_KEY');
-      return json({ configured: Boolean(browserKey), browserKey });
-    } catch { return json({ configured: false }); }
+    const browserKey = process.env.GOOGLE_MAPS_BROWSER_KEY;
+    return json({ configured: Boolean(browserKey), ...(browserKey ? { browserKey } : {}) });
   }],
   'POST /api/google/routes': [async ({ body }) => {
     const payload = body as { origin?: { name:string; address?:string; lat?:number; lng?:number }; locations?: { id:string; name:string; address:string; packages?:number; serviceMinutes?:number }[]; returnToWarehouse?:boolean; departureTime?:string; costs?: { fuelPricePerLitre:number; fuelConsumptionLPer100Km:number; driverHourlyCost:number; vehicleCostPerKm:number; handlingCostPerPackage:number; tollCharges?:number; loadingUnloadingCharges?:number; parkingCharges?:number; otherExpenses?:number; fixedTripCost:number } };
@@ -195,8 +196,8 @@ export const handler = router({
     if(stops.some(p=>!p||typeof p.id!=='string'||!p.name?.trim()||!p.address?.trim()||(p.serviceMinutes!==undefined&&(!Number.isFinite(p.serviceMinutes)||p.serviceMinutes<0))||(p.packages!==undefined&&(!Number.isFinite(p.packages)||p.packages<0)))||new Set(stops.map(p=>p.id)).size!==stops.length)return error('Each delivery needs a unique ID, customer name, address, and non-negative service/package values.',400);
     if(!costs||Object.values(costs).some(v=>!Number.isFinite(v)||v<0)||costs.fuelPricePerLitre<=0||costs.fuelConsumptionLPer100Km<=0)return error('Fuel price and consumption must be positive; operating costs must be zero or greater.',400);
     if(payload.departureTime&&!Number.isFinite(Date.parse(payload.departureTime)))return error('Departure date and time are invalid.',400);
-    const names=await secrets.listSecretNames();if(!names.includes('GOOGLE_MAPS_ROUTES_API_KEY'))return error('Google Routes API key is not configured in AppDeploy secrets.',503);
-    let key='';try{key=await secrets.readSecret('GOOGLE_MAPS_ROUTES_API_KEY');}catch{return error('Google Routes API key could not be read.',503);}
+    const key = process.env.GOOGLE_MAPS_ROUTES_API_KEY;
+    if (!key) return error('Google Routes API key is not configured on the backend.', 503);
     const originWaypoint=origin.lat!==undefined&&origin.lng!==undefined?{location:{latLng:{latitude:origin.lat,longitude:origin.lng}}}:{address:origin.address};
     const returnHome=payload.returnToWarehouse!==false, fixedLast=returnHome?undefined:stops[stops.length-1], candidates=fixedLast?stops.filter(p=>p.id!==fixedLast.id):stops;
     const compute=async(optimize:boolean)=>{
@@ -204,11 +205,12 @@ export const handler = router({
       const data=await response.json() as {error?:{message?:string};routes?:{distanceMeters?:number;duration?:string;polyline?:{encodedPolyline?:string};optimizedIntermediateWaypointIndex?:number[];legs?:{distanceMeters?:number;duration?:string;startLocation?:{latLng?:{latitude?:number;longitude?:number}};endLocation?:{latLng?:{latitude?:number;longitude?:number}}}[]}[]};
       if(!response.ok)throw new Error(data.error?.message||'Google Routes API HTTP '+response.status);
       const route=data.routes?.[0];if(!route||!Number.isFinite(route.distanceMeters)||!route.duration||!route.legs?.length)throw new Error('Google Maps returned no complete road route. Verify addresses and API configuration.');
+      const routeLegs = route.legs;
       const idx=optimize?route.optimizedIntermediateWaypointIndex:candidates.map((_,i)=>i);
       if(!Array.isArray(idx)||idx.length!==candidates.length)throw new Error('Google Maps did not return a complete waypoint sequence.');
       const ordered=idx.map(i=>candidates[i]).filter(Boolean);if(ordered.length!==candidates.length)throw new Error('Google returned an invalid stop sequence.');
       const finalStops=fixedLast?[...ordered,fixedLast]:ordered;
-      const legs: {fromId:string;toId:string;fromName:string;toName:string;distanceKm:number;durationMinutes:number;arrivalTime?:string;serviceMinutes?:number;fuelLitres:number;fuelCostPKR:number}[] = route.legs.map((leg,i)=>({fromId:i===0?'start':finalStops[i-1]?.id||'start',toId:finalStops[i]?.id||'start',fromName:i===0?origin.name:finalStops[i-1]?.name||origin.name,toName:finalStops[i]?.name||origin.name,distanceKm:(leg.distanceMeters||0)/1000,durationMinutes:Number.parseFloat(String(leg.duration||'0s').replace('s',''))/60, fuelLitres:0, fuelCostPKR:0}));
+      const legs: {fromId:string;toId:string;fromName:string;toName:string;distanceKm:number;durationMinutes:number;arrivalTime?:string;serviceMinutes?:number;fuelLitres:number;fuelCostPKR:number}[] = routeLegs.map((leg,i)=>({fromId:i===0?'start':finalStops[i-1]?.id||'start',toId:finalStops[i]?.id||'start',fromName:i===0?origin.name:finalStops[i-1]?.name||origin.name,toName:finalStops[i]?.name||origin.name,distanceKm:(leg.distanceMeters||0)/1000,durationMinutes:Number.parseFloat(String(leg.duration||'0s').replace('s',''))/60, fuelLitres:0, fuelCostPKR:0}));
       const distanceKm=legs.reduce((sum,leg)=>sum+leg.distanceKm,0),minutes=legs.reduce((sum,leg)=>sum+leg.durationMinutes,0);
       const service=finalStops.reduce((sum,p)=>sum+Math.max(0,Number(p.serviceMinutes||0)),0);
       legs.forEach(leg=>{leg.fuelLitres=leg.distanceKm*costs.fuelConsumptionLPer100Km/100;leg.fuelCostPKR=leg.fuelLitres*costs.fuelPricePerLitre;});
@@ -218,12 +220,12 @@ export const handler = router({
       const parking=costs.parkingCharges||0,other=costs.otherExpenses||0,total=fuel+driver+vehicle+tolls+loading+parking+other+costs.fixedTripCost;
       let arrival=payload.departureTime?Date.parse(payload.departureTime):Date.now();
       legs.forEach((leg,i)=>{arrival+=leg.durationMinutes*60000;const stop=finalStops[i];if(stop){leg.arrivalTime=new Date(arrival).toISOString();leg.serviceMinutes=Math.max(0,Number(stop.serviceMinutes||0));arrival+=leg.serviceMinutes*60000;}});
-      const originPos=route.legs[0]?.startLocation?.latLng;
-      const markers=[{id:'start',name:origin.name,type:'Warehouse' as const,lat:originPos?.latitude??origin.lat??0,lng:originPos?.longitude??origin.lng??0}];
-      finalStops.forEach((stop,i)=>{const pos=route.legs[i]?.endLocation?.latLng;if(pos&&Number.isFinite(pos.latitude)&&Number.isFinite(pos.longitude))markers.push({id:stop.id,name:stop.name,type:'Delivery' as const,lat:pos.latitude!,lng:pos.longitude!});});
+      const originPos=routeLegs[0]?.startLocation?.latLng;
+      const markers: {id:string;name:string;type:'Warehouse'|'Delivery';lat:number;lng:number}[]=[{id:'start',name:origin.name,type:'Warehouse',lat:originPos?.latitude??origin.lat??0,lng:originPos?.longitude??origin.lng??0}];
+      finalStops.forEach((stop,i)=>{const pos=routeLegs[i]?.endLocation?.latLng;if(pos&&Number.isFinite(pos.latitude)&&Number.isFinite(pos.longitude))markers.push({id:stop.id,name:stop.name,type:'Delivery',lat:pos.latitude!,lng:pos.longitude!});});
       return {order:['start',...finalStops.map(p=>p.id),...(returnHome?['start']:[])],distanceKm:+distanceKm.toFixed(3),durationMinutes:+minutes.toFixed(1),serviceMinutes:+service.toFixed(1),totalDeliveryMinutes:+(minutes+service).toFixed(1),costPKR:+total.toFixed(2),fuelLitres:+fuelLitres.toFixed(3),costBreakdown:{fuel:+fuel.toFixed(2),driver:+driver.toFixed(2),maintenance:+vehicle.toFixed(2),tolls:+tolls.toFixed(2),loading:+loading.toFixed(2),parking:+parking.toFixed(2),other:+other.toFixed(2),fixed:+costs.fixedTripCost.toFixed(2)},encodedPolyline:route.polyline?.encodedPolyline||'',markers,legs,arrivalTime:new Date(arrival).toISOString()};
     };
     try{const [original,optimized]=await Promise.all([compute(false),compute(true)]);return json({provider:'Google Maps Routes API · TRAFFIC_AWARE',originAddress:origin.address||'',destinationAddress:returnHome?origin.address:stops[stops.length-1].address,original,optimized});}
     catch(err){return error(err instanceof Error?err.message:'Google Maps route calculation failed.',502);}
   }],
-});
+};
